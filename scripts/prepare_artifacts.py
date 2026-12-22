@@ -11,6 +11,7 @@ import numpy as np
 import torch
 import transformers
 from datasets import load_dataset
+from rich.progress import track
 from torch.optim import AdamW
 from torch.utils.data import DataLoader
 from transformers import (
@@ -155,7 +156,7 @@ def evaluate_model(model, data_loader):
     total_loss = 0.0
     total_samples = 0
 
-    for batch in data_loader:
+    for batch in track(data_loader, description="[cyan]Evaluating"):
         batch = {
             key: value
             for key, value in batch.items()
@@ -494,7 +495,7 @@ def main():
         total_loss = 0.0
         total_samples = 0
 
-        for batch in train_loader:
+        for batch in track( train_loader, description=f"[cyan]Epoch {epoch + 1}/{config.training.epochs}[/cyan]"):
             batch = {
                 key: value.to(device)
                 for key, value in batch.items()
