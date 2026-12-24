@@ -1,0 +1,3 @@
+layer_name,module_name,mean_mse_pt,mean_mse_pc,median_mse_pt,median_mse_pc,channels_pc_better,num_channels
+encoder.layer.0.intermediate.dense.weight,bert.encoder.layer.0.intermediate.dense,2.157585674100324e-06,2.637798819632829e-07,2.158422066513596e-06,1.803760802128459e-07,510,512
+encoder.layer.1.output.dense.weight,bert.encoder.layer.1.output.dense,2.044089920145691e-06,8.684577999419464e-07,2.0334192757992036e-06,8.129151681773112e-07,127,128
