@@ -1,0 +1,13 @@
+layer_name,module_name,outlier_column,outlier_rows,kappa,mse_pt,mse_pc_dim0,mse_pc_axis1
+encoder.layer.0.intermediate.dense.weight,bert.encoder.layer.0.intermediate.dense,102,"[435, 341, 456, 120, 163, 66, 270, 357, 505, 417]",1.0,2.157260403434623e-06,3.021455114478354e-07,6.879492796533539e-07
+encoder.layer.0.intermediate.dense.weight,bert.encoder.layer.0.intermediate.dense,102,"[435, 341, 456, 120, 163, 66, 270, 357, 505, 417]",2.0,8.637630959816979e-06,4.258519120558716e-07,7.364756120228755e-07
+encoder.layer.0.intermediate.dense.weight,bert.encoder.layer.0.intermediate.dense,102,"[435, 341, 456, 120, 163, 66, 270, 357, 505, 417]",5.0,5.416890664471875e-05,1.3394216157305661e-06,1.076185405548756e-06
+encoder.layer.0.intermediate.dense.weight,bert.encoder.layer.0.intermediate.dense,102,"[435, 341, 456, 120, 163, 66, 270, 357, 505, 417]",10.0,0.00021537485500193072,4.302862613405621e-06,2.313585418954241e-06
+encoder.layer.0.intermediate.dense.weight,bert.encoder.layer.0.intermediate.dense,102,"[435, 341, 456, 120, 163, 66, 270, 357, 505, 417]",25.0,0.0012920409633655622,2.6368903717514727e-05,1.04005270371814e-05
+encoder.layer.0.intermediate.dense.weight,bert.encoder.layer.0.intermediate.dense,102,"[435, 341, 456, 120, 163, 66, 270, 357, 505, 417]",100.0,0.004999505578994944,9.049850360806809e-05,4.251824458984802e-05
+encoder.layer.1.output.dense.weight,bert.encoder.layer.1.output.dense,102,"[51, 22, 42, 29, 115, 57, 8, 103, 121, 86]",1.0,2.043832680660573e-06,9.681098309979462e-07,3.925305374505451e-07
+encoder.layer.1.output.dense.weight,bert.encoder.layer.1.output.dense,102,"[51, 22, 42, 29, 115, 57, 8, 103, 121, 86]",2.0,8.231685302198604e-06,1.45747931386041e-06,4.0208999292085017e-07
+encoder.layer.1.output.dense.weight,bert.encoder.layer.1.output.dense,102,"[51, 22, 42, 29, 115, 57, 8, 103, 121, 86]",5.0,5.122444665110552e-05,4.727512845079008e-06,4.932812287715148e-07
+encoder.layer.1.output.dense.weight,bert.encoder.layer.1.output.dense,102,"[51, 22, 42, 29, 115, 57, 8, 103, 121, 86]",10.0,0.00020594921503642674,1.712885602561682e-05,7.346569735384364e-07
+encoder.layer.1.output.dense.weight,bert.encoder.layer.1.output.dense,102,"[51, 22, 42, 29, 115, 57, 8, 103, 121, 86]",25.0,0.001281735636184834,9.993321345912976e-05,2.5548071066213726e-06
+encoder.layer.1.output.dense.weight,bert.encoder.layer.1.output.dense,102,"[51, 22, 42, 29, 115, 57, 8, 103, 121, 86]",100.0,0.007530097441794045,0.0005461924264970259,5.006064678361082e-06

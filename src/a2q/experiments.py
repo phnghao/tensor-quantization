@@ -1,11 +1,19 @@
-
 """Run the clean-model experiments for the A2Q project."""
 
 import torch
 import torch.nn.functional as F
 from torch.utils.data import DataLoader
 
+from a2q.channel_errors import (
+    compare_pt_pc_channel_errors,
+    compute_single_layer_output_error,
+    summarize_channel_errors,
+)
 from a2q.config import AppConfig, ConfigLoader
+from a2q.counterexperiments import (
+    same_column_axis_comparison,
+    spread_row_sweep,
+)
 from a2q.data_io import (
     SST2TensorDataset,
     create_validation_dataloader,
@@ -19,12 +27,18 @@ from a2q.evaluate import (
 )
 from a2q.fp16 import apply_fp16_weight_only
 from a2q.model_io import load_model
+from a2q.plots import (
+    plot_channel_mse,
+    plot_same_column_axis_comparison,
+    plot_spread_row_sweep,
+)
 from a2q.results_io import write_json, write_table_csv
 from a2q.seeding import set_deterministic_env
 from a2q.tensor_stats import (
     collect_linear_weight_stats,
     save_tensor_stats,
 )
+from a2q.uncertainty import paired_bootstrap_ci
 
 
 def _check_artifacts(config: AppConfig) -> None:
@@ -312,8 +326,373 @@ def run_fp16_experiment(config: AppConfig) -> None:
     print("Mean inference time (s):", timing["mean_s"])
 
 
+def _resolve_linear_module(
+    modules: dict[str, torch.nn.Module],
+    configured_name: str,
+) -> tuple[str, torch.nn.Linear]:
+    """Resolve a configured weight name to its Linear module."""
+    module_name = configured_name.removesuffix(".weight")
+
+    candidate = modules.get(module_name)
+    if isinstance(candidate, torch.nn.Linear):
+        return module_name, candidate
+
+    matches = [
+        (name, module)
+        for name, module in modules.items()
+        if name.endswith(f".{module_name}")
+        and isinstance(module, torch.nn.Linear)
+    ]
+
+    if len(matches) == 1:
+        return matches[0]
+
+    if not matches:
+        raise KeyError(
+            f"Cannot find Linear layer: {configured_name}"
+        )
+
+    raise KeyError(
+        f"Ambiguous Linear layer: {configured_name}"
+    )
+
+
+def _load_target_layers(
+    config: AppConfig,
+) -> list[tuple[str, str, torch.nn.Linear]]:
+    """Load configured target Linear layers."""
+    model = load_model(config.paths.checkpoint_dir)
+    modules = dict(model.named_modules())
+
+    targets = []
+
+    for configured_name in config.outliers.target_layers:
+        module_name, module = _resolve_linear_module(
+            modules,
+            configured_name,
+        )
+        targets.append((configured_name, module_name, module))
+
+    return targets
+
+
+def run_int8_pc_experiment(
+    config: AppConfig,
+) -> dict[str, list[dict[str, object]]]:
+    """Run INT8-PT versus INT8-PC weight quantization comparisons."""
+    print("\n=== INT8-PC experiment ===")
+
+    targets = _load_target_layers(config)
+
+    channel_results = {}
+
+    for configured_name, module_name, module in targets:
+        weight = module.weight.detach().cpu().clone()
+
+        rows = compare_pt_pc_channel_errors(weight)
+        channel_results[configured_name] = rows
+
+        print("Analyzed:", configured_name)
+
+    return channel_results
+
+
+def run_channel_error_analysis(
+    config: AppConfig,
+    channel_results: dict[str, list[dict[str, object]]],
+) -> None:
+    """Analyze weight and isolated layer output errors."""
+    print("\n=== Channel error analysis ===")
+
+    tables_dir = config.paths.results_dir / "tables"
+    tables_dir.mkdir(parents=True, exist_ok=True)
+
+    summary_rows = []
+    detail_rows = []
+    output_rows = []
+
+    # Capture real validation activations.
+    model = load_model(config.paths.checkpoint_dir)
+    modules = dict(model.named_modules())
+
+    resolved_targets = [
+        (
+            configured_name,
+            *_resolve_linear_module(modules, configured_name),
+        )
+        for configured_name in config.outliers.target_layers
+    ]
+
+    _, validation_loader = _load_validation_data(config)
+
+    try:
+        first_batch = next(iter(validation_loader))
+    except StopIteration as exc:
+        raise RuntimeError("Validation DataLoader is empty.") from exc
+
+    model_inputs = {
+        key: value
+        for key, value in first_batch.items()
+        if key in {"input_ids", "attention_mask", "token_type_ids"}
+    }
+
+    captured_inputs = {}
+    hooks = []
+
+    for configured_name, module_name, module in resolved_targets:
+        def capture_input(
+            _module,
+            args,
+            key=configured_name,
+        ):
+            captured_inputs[key] = args[0].detach().cpu().clone()
+
+        hooks.append(
+            module.register_forward_pre_hook(capture_input)
+        )
+
+    try:
+        model.eval()
+        with torch.inference_mode():
+            model(**model_inputs)
+    finally:
+        for hook in hooks:
+            hook.remove()
+
+    for configured_name, module_name, module in resolved_targets:
+        rows = channel_results[configured_name]
+
+        summary = summarize_channel_errors(rows)
+
+        summary_rows.append({
+            "layer_name": configured_name,
+            "module_name": module_name,
+            **summary,
+        })
+
+        detail_rows.extend(
+            {
+                "layer_name": configured_name,
+                "module_name": module_name,
+                **row,
+            }
+            for row in rows
+        )
+
+        weight = module.weight.detach().cpu().clone()
+        bias = (
+            module.bias.detach().cpu().clone()
+            if module.bias is not None
+            else None
+        )
+
+        activation = captured_inputs[configured_name]
+
+        for method in ("pt", "pc"):
+            error = compute_single_layer_output_error(
+                activation,
+                weight,
+                bias=bias,
+                method=method,
+            )
+
+            output_rows.append({
+                "layer_name": configured_name,
+                "module_name": module_name,
+                "method": method,
+                **error,
+            })
+
+    write_table_csv(
+        summary_rows,
+        tables_dir / "channel_error_summary.csv",
+    )
+    write_table_csv(
+        detail_rows,
+        tables_dir / "channel_error_detail.csv",
+    )
+    write_table_csv(
+        output_rows,
+        tables_dir / "single_layer_output_error.csv",
+    )
+
+    print("Saved channel error analysis:", tables_dir)
+
+
+def run_counterexperiments(
+    config: AppConfig,
+) -> tuple[
+    list[dict[str, object]],
+    list[dict[str, object]],
+]:
+    """Run CX2 spread-row and CX3 same-column experiments."""
+    print("\n=== Counter-experiments ===")
+
+    targets = _load_target_layers(config)
+
+    cx2_rows = []
+    cx3_rows = []
+
+    for configured_name, module_name, module in targets:
+        weight = module.weight.detach().cpu().clone()
+
+        valid_counts = [
+            int(count)
+            for count in config.outliers.spread_row_counts
+            if 0 < int(count) <= weight.shape[0]
+        ]
+
+        if not valid_counts:
+            raise ValueError(
+                f"No valid spread_row_counts for {configured_name}"
+            )
+
+        for kappa_value in config.outliers.kappa_values:
+            kappa = float(kappa_value)
+
+            sweep = spread_row_sweep(
+                weight,
+                spread_row_counts=valid_counts,
+                kappa=kappa,
+                seed=config.settings.seed,
+            )
+
+            cx2_rows.extend(
+                {
+                    "layer_name": configured_name,
+                    "module_name": module_name,
+                    **row,
+                }
+                for row in sweep
+            )
+
+            cx3 = same_column_axis_comparison(
+                weight,
+                num_outliers=min(
+                    int(config.outliers.num_outliers),
+                    int(weight.shape[0]),
+                ),
+                kappa=kappa,
+                seed=config.settings.seed,
+            )
+
+            cx3_rows.append({
+                "layer_name": configured_name,
+                "module_name": module_name,
+                **cx3,
+            })
+
+    tables_dir = config.paths.results_dir / "tables"
+    tables_dir.mkdir(parents=True, exist_ok=True)
+
+    write_table_csv(
+        cx2_rows,
+        tables_dir / "cx2_spread_rows.csv",
+    )
+    write_table_csv(
+        cx3_rows,
+        tables_dir / "cx3_same_column.csv",
+    )
+
+    print("Saved counter-experiments:", tables_dir)
+
+    return cx2_rows, cx3_rows
+
+
+def run_uncertainty_analysis(
+    config: AppConfig,
+    channel_results: dict[str, list[dict[str, object]]],
+) -> list[dict[str, object]]:
+    """Calculate paired Bootstrap confidence intervals."""
+    print("\n=== Bootstrap uncertainty analysis ===")
+
+    bootstrap_rows = []
+
+    for configured_name, rows in channel_results.items():
+        ci = paired_bootstrap_ci(
+            [float(row["mse_pt"]) for row in rows],
+            [float(row["mse_pc"]) for row in rows],
+            samples=config.evaluation.bootstrap_samples,
+            confidence_level=config.evaluation.confidence_level,
+            seed=config.settings.seed,
+        )
+
+        bootstrap_rows.append({
+            "layer_name": configured_name,
+            **ci,
+        })
+
+    tables_dir = config.paths.results_dir / "tables"
+    tables_dir.mkdir(parents=True, exist_ok=True)
+
+    write_table_csv(
+        bootstrap_rows,
+        tables_dir / "bootstrap_pc_vs_pt.csv",
+    )
+
+    print("Saved Bootstrap results:", tables_dir)
+
+    return bootstrap_rows
+
+
+def run_quantization_plots(
+    config: AppConfig,
+    channel_results: dict[str, list[dict[str, object]]],
+    cx2_rows: list[dict[str, object]],
+    cx3_rows: list[dict[str, object]],
+) -> None:
+    """Generate plots for quantization and counter-experiment results."""
+    print("\n=== Quantization plots ===")
+
+    figures_dir = config.paths.results_dir / "figures"
+    figures_dir.mkdir(parents=True, exist_ok=True)
+
+    targets = _load_target_layers(config)
+
+    for configured_name, module_name, _module in targets:
+        safe_name = module_name.replace(".", "_")
+
+        plot_channel_mse(
+            channel_results[configured_name],
+            figures_dir / f"channel_mse_{safe_name}.png",
+        )
+
+        for kappa_value in config.outliers.kappa_values:
+            kappa = float(kappa_value)
+
+            matching_cx2 = [
+                row
+                for row in cx2_rows
+                if row["layer_name"] == configured_name
+                and float(row["kappa"]) == kappa
+            ]
+
+            matching_cx3 = [
+                row
+                for row in cx3_rows
+                if row["layer_name"] == configured_name
+                and float(row["kappa"]) == kappa
+            ]
+
+            if matching_cx2:
+                plot_spread_row_sweep(
+                    matching_cx2,
+                    figures_dir
+                    / f"cx2_{safe_name}_k{kappa:g}.png",
+                )
+
+            if matching_cx3:
+                plot_same_column_axis_comparison(
+                    matching_cx3[0],
+                    figures_dir
+                    / f"cx3_{safe_name}_k{kappa:g}.png",
+                )
+
+    print("Saved plots:", figures_dir)
+
+
 def run_all() -> None:
-    """Execute all clean-model experiments using frozen local artifacts."""
+    """Execute all experiments using frozen local artifacts."""
     config = ConfigLoader().load()
 
     set_deterministic_env(
@@ -325,9 +704,32 @@ def run_all() -> None:
     _check_artifacts(config)
     config.paths.results_dir.mkdir(parents=True, exist_ok=True)
 
+    # Clean-model experiments.
     run_tensor_statistics(config)
     run_fp32_baseline(config)
     run_fp32_stability(config)
     run_fp16_experiment(config)
 
-    print("\nAll clean-model experiments completed.")
+    # Quantization experiments.
+    channel_results = run_int8_pc_experiment(config)
+
+    run_channel_error_analysis(
+        config,
+        channel_results,
+    )
+
+    cx2_rows, cx3_rows = run_counterexperiments(config)
+
+    run_uncertainty_analysis(
+        config,
+        channel_results,
+    )
+
+    run_quantization_plots(
+        config,
+        channel_results,
+        cx2_rows,
+        cx3_rows,
+    )
+
+    print("\nAll experiments completed.")

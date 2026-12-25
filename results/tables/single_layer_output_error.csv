@@ -1,0 +1,5 @@
+layer_name,module_name,method,output_mse,output_mae,output_max_ae,output_relative_l2
+encoder.layer.0.intermediate.dense.weight,bert.encoder.layer.0.intermediate.dense,pt,0.000676211939156741,0.02082833403388744,0.1107679009437561,0.015405416549161794
+encoder.layer.0.intermediate.dense.weight,bert.encoder.layer.0.intermediate.dense,pc,7.340588900901508e-05,0.00645648674653574,0.07921218872070312,0.005075717937465704
+encoder.layer.1.output.dense.weight,bert.encoder.layer.1.output.dense,pt,0.0003113826570024467,0.013753405909799121,0.10447168350219727,0.030171854057627182
+encoder.layer.1.output.dense.weight,bert.encoder.layer.1.output.dense,pc,0.000146614808855818,0.009214082153497616,0.08287668228149414,0.020703496990200982
