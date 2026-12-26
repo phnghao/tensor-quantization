@@ -52,6 +52,7 @@ from a2q.evaluate import (
     run_inference,
 )
 from a2q.fp16 import apply_fp16_weight_only
+from a2q.int8_pc import quantize_int8_per_channel
 from a2q.model_io import (
     clone_model,
     get_linear_weight,
@@ -182,6 +183,56 @@ def _normalize_clip_percentile(raw_percentile: float) -> float:
     if 0.0 < value <= 1.0:
         return value * 100.0
     return value
+
+
+def _compute_outlier_aware_mse(
+    reference: torch.Tensor,
+    reconstructed: torch.Tensor,
+    coordinates: list[tuple[int, int]],
+) -> dict[str, float | int | None]:
+    """Compute overall, outlier-excluded, affected-channel, and unaffected-channel MSE."""
+    ref = reference.detach().to(torch.float64)
+    rec = reconstructed.detach().to(torch.float64)
+    sq_err = (ref - rec).square()
+
+    # Mask excluding exactly the injected outlier entries
+    non_outlier_mask = torch.ones_like(sq_err, dtype=torch.bool)
+    affected_rows: set[int] = set()
+    for r, c in coordinates:
+        non_outlier_mask[r, c] = False
+        affected_rows.add(int(r))
+
+    all_rows_mask = torch.ones(ref.shape[0], dtype=torch.bool, device=ref.device)
+    for r in affected_rows:
+        all_rows_mask[r] = False
+
+    mse_all = float(sq_err.mean().item())
+    mse_excluding_outliers = (
+        float(sq_err[non_outlier_mask].mean().item())
+        if bool(non_outlier_mask.any())
+        else None
+    )
+
+    affected_indices = sorted(affected_rows)
+    mse_affected_channels = (
+        float(sq_err[affected_indices, :].mean().item())
+        if affected_indices
+        else None
+    )
+    mse_unaffected_channels = (
+        float(sq_err[all_rows_mask, :].mean().item())
+        if bool(all_rows_mask.any())
+        else None
+    )
+
+    return {
+        "mse_all": mse_all,
+        "mse_excluding_outliers": mse_excluding_outliers,
+        "mse_affected_channels": mse_affected_channels,
+        "mse_unaffected_channels": mse_unaffected_channels,
+        "num_affected_channels": len(affected_indices),
+        "num_unaffected_channels": int(all_rows_mask.sum().item()),
+    }
 
 
 # ---------------------------------------------------------------------------
@@ -411,15 +462,15 @@ def run_fp16_experiment(config: AppConfig) -> None:
 
 
 # ---------------------------------------------------------------------------
-# Outlier sensitivity & INT8 per-tensor quantization sweeps
+# Outlier sensitivity & INT8 PT / PT-clip / PC comparisons on shared tensors
 # ---------------------------------------------------------------------------
 
 
 def run_outlier_and_int8_pt_experiments(
     config: AppConfig,
-) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
-    """Run outlier injection sweeps for INT8-PT and INT8-PT-clip."""
-    print("\n=== Outlier sensitivity & INT8-PT / INT8-PT-clip ===")
+) -> tuple[list[dict[str, Any]], list[dict[str, Any]], list[dict[str, Any]]]:
+    """Run outlier injection sweeps comparing INT8-PT, INT8-PT-clip, and INT8-PC."""
+    print("\n=== Outlier sensitivity & INT8-PT / INT8-PT-clip / INT8-PC ===")
 
     clean_model = load_model(config.paths.checkpoint_dir)
     clean_modules = dict(clean_model.named_modules())
@@ -438,6 +489,7 @@ def run_outlier_and_int8_pt_experiments(
 
     rows: list[dict[str, Any]] = []
     injection_logs: list[dict[str, Any]] = []
+    pt_vs_pc_rows: list[dict[str, Any]] = []
 
     results_dir = config.paths.results_dir
     fp32_metrics_path = results_dir / "fp32_metrics.json"
@@ -456,6 +508,9 @@ def run_outlier_and_int8_pt_experiments(
             "pattern": "none",
             "kappa": 1.0,
             "mse": 0.0,
+            "mse_excluding_outliers": "",
+            "mse_affected_channels": "",
+            "mse_unaffected_channels": "",
             "accuracy": fp32_m["accuracy"],
             "max_ae": 0.0,
             "mae": 0.0,
@@ -484,6 +539,9 @@ def run_outlier_and_int8_pt_experiments(
             "pattern": "none",
             "kappa": 1.0,
             "mse": "",
+            "mse_excluding_outliers": "",
+            "mse_affected_channels": "",
+            "mse_unaffected_channels": "",
             "accuracy": fp16_m["accuracy"],
             "max_ae": "",
             "mae": "",
@@ -501,7 +559,7 @@ def run_outlier_and_int8_pt_experiments(
     with _create_progress() as progress:
         task_id = progress.add_task("Outlier sweep", total=total_injections)
 
-        # Sweep: target_layer × pattern × kappa × {int8_pt, int8_pt_clip}
+        # Sweep: target_layer × pattern × kappa × {int8_pt, int8_pt_clip, int8_pc}
         for configured_name, module_name in resolved_layers:
             short_layer = module_name.removeprefix("bert.encoder.")
             for pattern in patterns:
@@ -524,29 +582,48 @@ def run_outlier_and_int8_pt_experiments(
                     target_module = dict(contam_model.named_modules())[module_name]
                     contam_w = get_linear_weight(target_module)
 
-                    for method_name, pctl in (
-                        ("int8_pt", None),
-                        ("int8_pt_clip", clip_percentile),
-                    ):
-                        q_res = quantize_int8_per_tensor(
-                            contam_w,
-                            clip_percentile=pctl,
-                        )
+                    per_method: dict[str, dict[str, Any]] = {}
+
+                    for method_name in ("int8_pt", "int8_pt_clip", "int8_pc"):
+                        if method_name == "int8_pc":
+                            pc_res = quantize_int8_per_channel(contam_w, dim=0)
+                            w_hat = pc_res.w_hat
+                            w_clipped = contam_w
+                            q_int8 = pc_res.q_int8
+                            meta = pc_res.to_metadata_dict()
+                            step_size_for_metrics = float(pc_res.scales.mean().item())
+                        else:
+                            pctl = None if method_name == "int8_pt" else clip_percentile
+                            q_res = quantize_int8_per_tensor(
+                                contam_w,
+                                clip_percentile=pctl,
+                            )
+                            w_hat = q_res.w_hat
+                            w_clipped = q_res.w_clipped
+                            q_int8 = q_res.q_int8
+                            meta = q_res.to_metadata_dict()
+                            step_size_for_metrics = q_res.scale
+
                         metrics = compute_tensor_error_metrics(
                             contam_w,
-                            q_res.w_hat,
-                            step_size=q_res.scale,
+                            w_hat,
+                            step_size=step_size_for_metrics,
                         )
                         decomp = decompose_clip_round_error(
                             contam_w,
-                            q_res.w_clipped,
-                            q_res.w_hat,
+                            w_clipped,
+                            w_hat,
+                        )
+                        outlier_mse = _compute_outlier_aware_mse(
+                            contam_w,
+                            w_hat,
+                            inj_log.coordinates,
                         )
 
                         eval_model = clone_model(contam_model)
                         set_linear_weight(
                             dict(eval_model.named_modules())[module_name],
-                            q_res.w_hat,
+                            w_hat,
                         )
 
                         t0 = time.perf_counter()
@@ -558,8 +635,8 @@ def run_outlier_and_int8_pt_experiments(
                             outputs["labels"],
                         )
                         storage = measure_serialized_size_bytes(
-                            {module_name: q_res.q_int8},
-                            {module_name: q_res.to_metadata_dict()},
+                            {module_name: q_int8},
+                            {module_name: meta},
                         )
 
                         rows.append({
@@ -569,6 +646,9 @@ def run_outlier_and_int8_pt_experiments(
                             "pattern": pattern,
                             "kappa": kappa,
                             "mse": metrics.mse,
+                            "mse_excluding_outliers": outlier_mse["mse_excluding_outliers"],
+                            "mse_affected_channels": outlier_mse["mse_affected_channels"],
+                            "mse_unaffected_channels": outlier_mse["mse_unaffected_channels"],
                             "accuracy": cls_metrics["accuracy"],
                             "max_ae": metrics.max_ae,
                             "mae": metrics.mae,
@@ -581,13 +661,50 @@ def run_outlier_and_int8_pt_experiments(
                             "bo_nho_byte": storage.total_bytes,
                         })
 
+                        per_method[method_name] = {
+                            **outlier_mse,
+                            "accuracy": cls_metrics["accuracy"],
+                        }
+
+                    pt_info = per_method["int8_pt"]
+                    pc_info = per_method["int8_pc"]
+                    pt_unaff = pt_info["mse_unaffected_channels"]
+                    pc_unaff = pc_info["mse_unaffected_channels"]
+
+                    pt_vs_pc_rows.append({
+                        "layer_name": configured_name,
+                        "module_name": module_name,
+                        "pattern": pattern,
+                        "kappa": kappa,
+                        "seed": config.settings.seed,
+                        "num_outliers": len(inj_log.coordinates),
+                        "num_affected_channels": pt_info["num_affected_channels"],
+                        "num_unaffected_channels": pt_info["num_unaffected_channels"],
+                        "mse_pt_all": pt_info["mse_all"],
+                        "mse_pc_all": pc_info["mse_all"],
+                        "mse_pt_no_outlier": pt_info["mse_excluding_outliers"],
+                        "mse_pc_no_outlier": pc_info["mse_excluding_outliers"],
+                        "mse_pt_affected_ch": pt_info["mse_affected_channels"],
+                        "mse_pc_affected_ch": pc_info["mse_affected_channels"],
+                        "mse_pt_unaffected_ch": pt_unaff,
+                        "mse_pc_unaffected_ch": pc_unaff,
+                        "mse_ratio_unaffected_pt_over_pc": (
+                            pt_unaff / pc_unaff
+                            if pt_unaff is not None and pc_unaff not in (None, 0.0)
+                            else None
+                        ),
+                        "accuracy_pt": pt_info["accuracy"],
+                        "accuracy_pc": pc_info["accuracy"],
+                    })
+
                     progress.advance(task_id)
 
     print(
-        f"Completed INT8-PT sweep: {len(rows)} rows, "
-        f"{len(injection_logs)} injections."
+        f"Completed outlier sweep: {len(rows)} rows, "
+        f"{len(injection_logs)} injections, "
+        f"{len(pt_vs_pc_rows)} PT-vs-PC pairs."
     )
-    return rows, injection_logs
+    return rows, injection_logs, pt_vs_pc_rows
 
 
 # ---------------------------------------------------------------------------
@@ -598,8 +715,8 @@ def run_outlier_and_int8_pt_experiments(
 def run_int8_pc_experiment(
     config: AppConfig,
 ) -> dict[str, list[dict[str, object]]]:
-    """Run INT8-PT versus INT8-PC weight quantization comparisons."""
-    print("\n=== INT8-PC experiment ===")
+    """Run INT8-PT versus INT8-PC weight quantization comparisons on clean weights."""
+    print("\n=== INT8-PC experiment (clean weights) ===")
 
     targets = _load_target_layers(config)
     channel_results: dict[str, list[dict[str, object]]] = {}
@@ -931,10 +1048,12 @@ def run_all(config_path: str | Path = "config.yaml") -> None:
     run_fp32_stability(config)
     run_fp16_experiment(config)
 
-    # Outlier injection & INT8 per-tensor sweeps
-    summary_rows, injection_logs = run_outlier_and_int8_pt_experiments(config)
+    # Outlier injection & INT8-PT / INT8-PT-clip / INT8-PC sweeps
+    summary_rows, injection_logs, pt_vs_pc_rows = (
+        run_outlier_and_int8_pt_experiments(config)
+    )
 
-    # Per-channel quantization, error analysis, counter-experiments & plots
+    # Clean-weight per-channel analysis, counter-experiments & plots
     channel_results = run_int8_pc_experiment(config)
     run_channel_error_analysis(config, channel_results)
     cx2_rows, cx3_rows = run_counterexperiments(config)
@@ -942,7 +1061,10 @@ def run_all(config_path: str | Path = "config.yaml") -> None:
     run_quantization_plots(config, channel_results, cx2_rows, cx3_rows)
 
     # Export unified summary artifacts
+    tables_dir = results_dir / "tables"
+    tables_dir.mkdir(parents=True, exist_ok=True)
     write_table_csv(summary_rows, results_dir / "ket_qua.csv")
+    write_table_csv(pt_vs_pc_rows, tables_dir / "pt_vs_pc_on_outliers.csv")
     write_json(injection_logs, results_dir / "injection_log.json")
 
     total_runtime_s = time.perf_counter() - start_all
@@ -953,6 +1075,7 @@ def run_all(config_path: str | Path = "config.yaml") -> None:
         "offline_mode": config.settings.offline_mode,
         "total_rows": len(summary_rows),
         "total_injections": len(injection_logs),
+        "total_pt_vs_pc_pairs": len(pt_vs_pc_rows),
         "total_runtime_s": round(total_runtime_s, 3),
         "environment": {
             "python": platform.python_version(),
