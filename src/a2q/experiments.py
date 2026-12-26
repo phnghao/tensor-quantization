@@ -105,6 +105,55 @@ def _check_artifacts(config: AppConfig) -> None:
             "Run scripts/prepare_artifacts.py first."
         )
 
+def _compute_outlier_aware_mse(
+    reference: torch.Tensor,
+    reconstructed: torch.Tensor,
+    coordinates: list[tuple[int, int]],
+) -> dict[str, float | int | None]:
+    """Compute overall, outlier-excluded, affected-channel, and unaffected-channel MSE."""
+    ref = reference.detach().to(torch.float64)
+    rec = reconstructed.detach().to(torch.float64)
+    sq_err = (ref - rec).square()
+
+    # Mask excluding exactly the injected outlier entries
+    non_outlier_mask = torch.ones_like(sq_err, dtype=torch.bool)
+    affected_rows: set[int] = set()
+    for r, c in coordinates:
+        non_outlier_mask[r, c] = False
+        affected_rows.add(int(r))
+
+    all_rows_mask = torch.ones(ref.shape[0], dtype=torch.bool, device=ref.device)
+    for r in affected_rows:
+        all_rows_mask[r] = False
+
+    mse_all = float(sq_err.mean().item())
+    mse_excluding_outliers = (
+        float(sq_err[non_outlier_mask].mean().item())
+        if bool(non_outlier_mask.any())
+        else None
+    )
+
+    affected_indices = sorted(affected_rows)
+    mse_affected_channels = (
+        float(sq_err[affected_indices, :].mean().item())
+        if affected_indices
+        else None
+    )
+    mse_unaffected_channels = (
+        float(sq_err[all_rows_mask, :].mean().item())
+        if bool(all_rows_mask.any())
+        else None
+    )
+
+    return {
+        "mse_all": mse_all,
+        "mse_excluding_outliers": mse_excluding_outliers,
+        "mse_affected_channels": mse_affected_channels,
+        "mse_unaffected_channels": mse_unaffected_channels,
+        "num_affected_channels": len(affected_indices),
+        "num_unaffected_channels": int(all_rows_mask.sum().item()),
+    }
+
 
 def _load_validation_data(
     config: AppConfig,
@@ -183,56 +232,6 @@ def _normalize_clip_percentile(raw_percentile: float) -> float:
     if 0.0 < value <= 1.0:
         return value * 100.0
     return value
-
-
-def _compute_outlier_aware_mse(
-    reference: torch.Tensor,
-    reconstructed: torch.Tensor,
-    coordinates: list[tuple[int, int]],
-) -> dict[str, float | int | None]:
-    """Compute overall, outlier-excluded, affected-channel, and unaffected-channel MSE."""
-    ref = reference.detach().to(torch.float64)
-    rec = reconstructed.detach().to(torch.float64)
-    sq_err = (ref - rec).square()
-
-    # Mask excluding exactly the injected outlier entries
-    non_outlier_mask = torch.ones_like(sq_err, dtype=torch.bool)
-    affected_rows: set[int] = set()
-    for r, c in coordinates:
-        non_outlier_mask[r, c] = False
-        affected_rows.add(int(r))
-
-    all_rows_mask = torch.ones(ref.shape[0], dtype=torch.bool, device=ref.device)
-    for r in affected_rows:
-        all_rows_mask[r] = False
-
-    mse_all = float(sq_err.mean().item())
-    mse_excluding_outliers = (
-        float(sq_err[non_outlier_mask].mean().item())
-        if bool(non_outlier_mask.any())
-        else None
-    )
-
-    affected_indices = sorted(affected_rows)
-    mse_affected_channels = (
-        float(sq_err[affected_indices, :].mean().item())
-        if affected_indices
-        else None
-    )
-    mse_unaffected_channels = (
-        float(sq_err[all_rows_mask, :].mean().item())
-        if bool(all_rows_mask.any())
-        else None
-    )
-
-    return {
-        "mse_all": mse_all,
-        "mse_excluding_outliers": mse_excluding_outliers,
-        "mse_affected_channels": mse_affected_channels,
-        "mse_unaffected_channels": mse_unaffected_channels,
-        "num_affected_channels": len(affected_indices),
-        "num_unaffected_channels": int(all_rows_mask.sum().item()),
-    }
 
 
 # ---------------------------------------------------------------------------
