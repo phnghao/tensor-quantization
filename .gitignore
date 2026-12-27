@@ -23,6 +23,6 @@ data/checkpoints/
 data/cache/
 data/sst2_validation.jsonl
 
-# Generated experiment outputs
-results/*
-!results/.gitkeep
+# Generated experiment outputs (keep CSV/JSON/YAML/PNG for report traceability)
+results/*.pt
+results/**/*.pt
