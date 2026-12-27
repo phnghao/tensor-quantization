@@ -1,0 +1,24 @@
+{
+  "accuracy": 0.8245412707328796,
+  "f1_positive": 0.8239355581127733,
+  "loss": 0.4510570466518402,
+  "num_samples": 872,
+  "warmup_runs": 3,
+  "benchmark_runs": 15,
+  "inference_latency_mean_s": 0.9982087171338208,
+  "inference_latency_std_s": 0.1461872159992103,
+  "inference_latency_median_s": 0.9264275679997809,
+  "logits_mse": 7.806769275475745e-08,
+  "logits_relative_l2_error": 0.00015303282158823448,
+  "prediction_flip_rate": 0.0,
+  "weight_quantization": {
+    "num_linear_layers": 14,
+    "num_elements": 409856,
+    "overflow_count": 0,
+    "underflow_to_zero_count": 0,
+    "subnormal_count": 313,
+    "mse": 3.156679510169066e-10,
+    "max_abs_error": 0.0004215240478515625,
+    "relative_l2_error": 0.00020784948332043128
+  }
+}

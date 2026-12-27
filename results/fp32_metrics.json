@@ -1,0 +1,12 @@
+{
+  "accuracy": 0.8245412707328796,
+  "f1_positive": 0.8239355581127733,
+  "loss": 0.45107191801071167,
+  "num_samples": 872,
+  "warmup_runs": 3,
+  "benchmark_runs": 15,
+  "inference_latency_mean_s": 0.9510656343331599,
+  "inference_latency_std_s": 0.10165622037489645,
+  "inference_latency_median_s": 0.9406535139969492,
+  "inference_latency_ms_per_sample": 1.0906715990059173
+}
