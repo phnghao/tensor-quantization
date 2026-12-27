@@ -2,6 +2,18 @@
 
 **Numerical Analysis of Outlier Sensitivity in INT8 Weight-Only Quantization: Per-Tensor vs. Per-Channel on BERT-Tiny (SST-2)**
 
+## Project Information
+
+| Item | Description |
+|---|---|
+| Project Code | A2 |
+| Project Name | Tensor Quantization: Outlier Sensitivity Analysis |
+| Model | BERT-Tiny |
+| Dataset | GLUE / SST-2 |
+| Programming Language | Python 3.12 |
+| Execution Environment | CPU |
+| Dependency Manager | uv |
+
 ## Overview
 
 This project investigates how outliers affect numerical errors in INT8 weight-only quantization, focusing on the differences between **Per-Tensor (PT)** and **Per-Channel (PC)** quantization.
@@ -12,6 +24,41 @@ The study compares FP32, FP16, symmetric INT8 Per-Tensor, clipped INT8 Per-Tenso
 
 It also introduces controlled outlier injection experiments, counter-experiments, error decomposition, and paired bootstrap confidence intervals to investigate when and why Per-Channel quantization outperforms Per-Tensor quantization.
 
+## Team Members and Responsibilities
+
+The project is developed by three members, with responsibilities divided into three main areas.
+
+| Member | Student ID | Main Responsibility |
+|---|---|---|
+| Võ Đoàn Nguyên Lộc | 23110098 | Data preparation, model infrastructure, tensor statistics, FP32 baseline, and FP16 quantization |
+| Phạm Ngọc Hào | 23110146 | Outlier generation, INT8 Per-Tensor quantization, clipping, error analysis, benchmarking, and experiment pipeline |
+| Hà Văn Lộc | 23110179 | INT8 Per-Channel quantization, channel-wise error analysis, CX2/CX3 counter-experiments, bootstrap analysis, and visualizations |
+
+### Work Distribution
+
+**1. Data and Model Infrastructure — Võ Đoàn Nguyên Lộc**
+
+- Prepare the fine-tuned BERT-Tiny checkpoint and SST-2 dataset artifacts.
+- Generate SHA-256 checksums and document data sources.
+- Implement model loading, dataset loading, and tensor statistics.
+- Establish FP32 baseline measurements and FP16 quantization.
+- Ensure prepared artifacts can be reused offline.
+
+**2. Outlier Generation and Per-Tensor Quantization — Phạm Ngọc Hào**
+
+- Implement outlier generation patterns: `single`, `row_concentrated`, `spread_rows`, and `same_column`.
+- Implement symmetric INT8 Per-Tensor quantization and clipping.
+- Analyze quantization errors, including clipping and rounding errors.
+- Measure storage size and CPU inference latency.
+- Integrate the experiments into the main execution pipeline.
+
+**3. Per-Channel Quantization and Statistical Analysis — Hà Văn Lộc**
+
+- Implement INT8 Per-Channel quantization along `dim=0` and the alternative `dim=1`.
+- Analyze errors at channel and layer levels.
+- Implement CX2 and CX3 counter-experiments.
+- Perform paired bootstrap analysis to estimate confidence intervals.
+- Generate visualizations and summarize experimental findings.
 
 ## Environment Setup
 
@@ -87,6 +134,28 @@ pip install -r requirements.txt
 
 > `uv.lock` is the recommended source of truth for reproducible dependency installation. The pip fallback may not reproduce the environment as precisely.
 
+## Libraries and Versions
+
+The project uses the following libraries for numerical computation, model handling, data processing, visualization, and testing.
+
+| Library | Locked Version | Purpose |
+|---|---:|---|
+| Python | 3.12 | Main programming language |
+| PyTorch | 2.15.0+cpu | Tensor operations, model evaluation, and quantization experiments |
+| NumPy | 2.5.5 | Numerical computation and error analysis |
+| Transformers | 5.27.1 | Loading and evaluating BERT-Tiny |
+| Datasets | 5.2.0 | Loading the GLUE / SST-2 dataset |
+| Accelerate | 1.16.0 | Supporting model preparation and fine-tuning |
+| Pandas | 3.1.2 | Processing and exporting experimental results |
+| Matplotlib | 3.11.2 | Generating experimental visualizations |
+| Pydantic | 2.14.4 | Configuration and data validation |
+| PyYAML | 6.0.4 | Reading YAML configuration files |
+| Hugging Face Hub | 2.7.0 | Downloading and managing model artifacts |
+| Rich | 15.0.0 | Terminal output and experiment reporting |
+| pytest | 9.2.0 | Automated testing |
+| Ruff | 0.17.7 | Code linting and quality checks |
+
+> Versions are based on the project's `uv.lock` file. PyTorch uses the CPU build on Linux and Windows. The lockfile is used to reproduce the resolved environment.
 
 ## Data and Model Preparation
 
@@ -136,7 +205,6 @@ The model and dataset revisions are pinned to improve reproducibility.
 
 > **Note:** Internet access is only required for artifact preparation. All experiments can run offline after the artifacts have been prepared successfully.
 
-
 ## Running Experiments
 
 After completing environment setup and artifact preparation, execute the full experiment pipeline.
@@ -147,7 +215,7 @@ After completing environment setup and artifact preparation, execute the full ex
 uv run python scripts/run_all.py --config config.yaml
 ```
 
-Alternatively:
+Alternatively, explicitly enable offline mode:
 
 ```bash
 export HF_HUB_OFFLINE=1
@@ -173,7 +241,27 @@ $env:HF_DATASETS_OFFLINE="1"
 uv run python scripts/run_all.py --config config.yaml
 ```
 
-**Expected execution time:** Approximately 152 seconds on the reference CPU environment. Actual runtime depends on hardware and system load.
+The pipeline executes three experimental stages:
+
+| Stage | Description |
+|---|---|
+| M1 | FP32/FP16 baselines and clean tensor statistics |
+| M2 | Outlier injection, Per-Tensor quantization, clipping, and error decomposition |
+| M3 | Per-Channel quantization, CX2/CX3 counter-experiments, bootstrap analysis, and visualizations |
+
+### Measured Execution Time
+
+The complete experiment pipeline takes approximately **152 seconds** in the reference CPU environment.
+
+| Item | Measurement |
+|---|---:|
+| Full pipeline execution time | ~152 seconds |
+| Execution device | CPU |
+| Experiment stages | M1, M2, M3 |
+
+The measured runtime covers baseline evaluation, outlier injection, quantization experiments, error analysis, bootstrap analysis, and visualization generation.
+
+> Actual runtime depends on CPU performance, memory availability, operating system, and system load. The reported value is a reference measurement, not a guaranteed execution time across different machines.
 
 ## Testing and Quality Checks
 
@@ -232,7 +320,6 @@ The main result files are:
 | `tables/` | Detailed experimental results |
 | `figures/` | Generated plots and visualizations |
 
-
 ## Experimental Results
 
 The following table summarizes the main findings.
@@ -259,6 +346,36 @@ The following table summarizes the main findings.
 - **Outlier distribution matters:** When outliers spread across all output channels, the advantage of Per-Channel quantization can disappear.
 - **Clipping introduces additional errors:** PT-Clip preserves classification accuracy but its reconstruction error is dominated by clipping.
 - **Quantization does not guarantee faster inference:** The experiments use fake quantization with FP32 computation, not optimized INT8 inference kernels.
+
+## Known Limitations
+
+The following limitations should be considered when interpreting the experimental results.
+
+1. **Limited model and dataset scope**
+
+   The experiments use one fine-tuned BERT-Tiny checkpoint and the SST-2 sentiment classification dataset. The findings may not generalize directly to larger models, other architectures, or other datasets.
+
+2. **Synthetic outlier injection**
+
+   Outliers are introduced using controlled patterns such as `single`, `row_concentrated`, `spread_rows`, and `same_column`. These patterns help isolate numerical effects but may not represent every outlier distribution found in real-world neural network weights.
+
+3. **Fake quantization**
+
+   Quantized weights are reconstructed into FP32 before matrix multiplication. Therefore, the experiments evaluate numerical reconstruction errors rather than actual optimized INT8 inference performance.
+
+   The reported CPU latency should not be interpreted as an INT8 inference speedup.
+
+4. **CPU-only evaluation**
+
+   Experiments are conducted on CPU. Performance measurements may differ on GPU or specialized hardware with optimized quantization kernels.
+
+5. **Limited evaluation scope**
+
+   Classification metrics and numerical reconstruction errors are evaluated on the selected model and validation dataset. Further experiments are needed to establish whether the observed numerical improvements consistently translate into better downstream performance.
+
+6. **Runtime variability**
+
+   Execution time depends on hardware and system load. The reported runtime is a reference measurement, not a guaranteed execution time across different machines.
 
 ## References
 
